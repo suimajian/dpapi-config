@@ -170,7 +170,12 @@ def test_load_migration_warns_on_a_non_string_field(tmp_path):
 
     ``save`` correctly refuses to encrypt a non-string (it would write plaintext),
     but ``load`` already has the decrypted values and should keep them.
+
+    Windows only: on POSIX ``available()`` is false, the migration is skipped
+    outright, and there is no save to warn about.
     """
+    if not available():
+        pytest.skip("DPAPI is Windows only; there is no migration to warn about")
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"port": 8080}), encoding="utf-8")
     with pytest.warns(RuntimeWarning, match="could not encrypt"):
@@ -179,7 +184,14 @@ def test_load_migration_warns_on_a_non_string_field(tmp_path):
 
 
 def test_save_reports_a_missing_parent_directory(tmp_path):
-    """A mistyped directory must say so, not leak the mkstemp path."""
+    """A mistyped directory must say so, not leak the mkstemp path.
+
+    Windows only: off Windows ``save`` fails closed with CredentialError before it
+    ever looks at the directory, which is the correct behaviour but a different
+    error than this test is about.
+    """
+    if not available():
+        pytest.skip("save() fails closed without DPAPI; the directory is never touched")
     with pytest.raises(OSError):
         save(tmp_path / "no-such-dir" / "config.json", {"password": "pw"}, PATHS)
 
