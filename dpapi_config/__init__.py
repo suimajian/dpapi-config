@@ -28,7 +28,7 @@ Example::
 
 from __future__ import annotations
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 import base64
 import ctypes
@@ -211,12 +211,42 @@ def encrypt_config(cfg: dict, paths: Iterable[Path_], placeholders: Iterable[str
     return cfg
 
 
+def _read_json(path: str | os.PathLike[str]) -> Any:
+    """Parse *path* as JSON, accepting the encodings a Windows text editor writes.
+
+    ``open(..., encoding="utf-8")`` rejects two files a user will absolutely
+    produce with Notepad: one saved with a BOM (``utf-8-sig``) and one saved as
+    "Unicode" (UTF-16 LE). The first raises ``JSONDecodeError: Unexpected UTF-8
+    BOM``, the second ``UnicodeDecodeError``. Neither is a corrupt config — both
+    are the same document — so the encodings are tried in order of likelihood and
+    the original error is only reported when nothing works.
+    """
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return json.loads(raw.decode("utf-8-sig"))
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return json.loads(raw.decode("utf-16"))
+    return json.loads(raw.decode("utf-8"))
+
+
 def _needs_migration(cfg: dict, paths: Iterable[Path_], placeholders: Iterable[str]) -> bool:
+    """True when any listed field still holds plaintext that save would encrypt.
+
+    A non-string value counts. It is not encrypted — :func:`encrypt_config` raises
+    on it — but counting it here is what lets ``load(migrate=True)`` surface that
+    mistake as a warning instead of ignoring the field forever.
+    """
     skip = set(placeholders)
-    return any(
-        isinstance(value, str) and value not in skip and not is_protected(value)
-        for _, _, value in _walk(cfg, paths)
-    )
+    for _, _, value in _walk(cfg, paths):
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            return True
+        if value in skip or is_protected(value):
+            continue
+        return True
+    return False
 
 
 def load(path: str | os.PathLike[str], paths: Iterable[Path_],
@@ -232,8 +262,7 @@ def load(path: str | os.PathLike[str], paths: Iterable[Path_],
     The migration is one-way: older builds cannot read ``dpapi:`` values.
     """
     paths = tuple(paths)
-    with open(path, "r", encoding="utf-8") as f:
-        cfg = json.load(f)
+    cfg = _read_json(path)
     if not isinstance(cfg, dict):
         raise CredentialError(f"{path} does not contain a JSON object")
     needs_migration = migrate and _needs_migration(cfg, paths, placeholders)
@@ -242,6 +271,16 @@ def load(path: str | os.PathLike[str], paths: Iterable[Path_],
         try:
             save(path, cfg, paths, placeholders)
         except OSError as exc:
+            warnings.warn(
+                f"could not encrypt {path} in place ({exc}); continuing with the "
+                f"decrypted values in memory",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        except CredentialError as exc:
+            # A field that is not a string (``"port": 8080`` listed by mistake, or
+            # a numeric token) made save raise. That is a caller error, and it must
+            # not turn a read into a failure after the values are already decrypted.
             warnings.warn(
                 f"could not encrypt {path} in place ({exc}); continuing with the "
                 f"decrypted values in memory",
