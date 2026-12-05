@@ -147,6 +147,55 @@ def test_load_rejects_non_object(tmp_path):
         load(path, PATHS)
 
 
+def test_load_accepts_a_utf8_bom(tmp_path):
+    """Notepad and Visual Studio write a BOM; the file is still valid JSON.
+
+    Reading it as plain UTF-8 raised ``JSONDecodeError: Unexpected UTF-8 BOM``,
+    which tells the user their config is corrupt when it is not.
+    """
+    path = tmp_path / "config.json"
+    path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"password": "pw"}).encode("utf-8"))
+    assert load(path, PATHS) == {"password": "pw"}
+
+
+def test_load_accepts_utf16(tmp_path):
+    """Notepad's "Unicode" option writes UTF-16 LE with a BOM."""
+    path = tmp_path / "config.json"
+    path.write_bytes(json.dumps({"password": "pw"}).encode("utf-16"))
+    assert load(path, PATHS) == {"password": "pw"}
+
+
+def test_load_migration_warns_on_a_non_string_field(tmp_path):
+    """``migrate=True`` must not turn a read into an exception.
+
+    ``save`` correctly refuses to encrypt a non-string (it would write plaintext),
+    but ``load`` already has the decrypted values and should keep them.
+
+    Windows only: on POSIX ``available()`` is false, the migration is skipped
+    outright, and there is no save to warn about.
+    """
+    if not available():
+        pytest.skip("DPAPI is Windows only; there is no migration to warn about")
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"port": 8080}), encoding="utf-8")
+    with pytest.warns(RuntimeWarning, match="could not encrypt"):
+        assert load(path, (("port",),), migrate=True) == {"port": 8080}
+    assert json.loads(path.read_text(encoding="utf-8"))["port"] == 8080
+
+
+def test_save_reports_a_missing_parent_directory(tmp_path):
+    """A mistyped directory must say so, not leak the mkstemp path.
+
+    Windows only: off Windows ``save`` fails closed with CredentialError before it
+    ever looks at the directory, which is the correct behaviour but a different
+    error than this test is about.
+    """
+    if not available():
+        pytest.skip("save() fails closed without DPAPI; the directory is never touched")
+    with pytest.raises(OSError):
+        save(tmp_path / "no-such-dir" / "config.json", {"password": "pw"}, PATHS)
+
+
 def test_null_secret_is_left_as_null(tmp_path):
     """``null`` means "not filled in yet": save must not fail, and must not encrypt."""
     path = tmp_path / "config.json"
