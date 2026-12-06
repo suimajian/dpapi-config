@@ -41,10 +41,32 @@ def test_plain_value_is_returned_unchanged():
     assert not is_protected("not encrypted")
 
 
-def test_is_protected():
-    assert is_protected("dpapi:AAAA")
-    assert not is_protected("DPAPI:AAAA")
+def test_is_protected_requires_a_real_envelope():
+    """A ``dpapi:`` prefix is a claim, not proof; a password may start with one.
+
+    ``is_protected`` used to be ``value.startswith("dpapi:")``, so a password
+    written ``dpapi:hunter2`` was treated as already-encrypted, skipped by
+    ``encrypt_config`` and saved in the clear while ``save()`` reported success.
+    """
+    assert is_protected(protect("x")) if available() else True
+    assert not is_protected("dpapi:hunter2"), "a password that starts with the prefix is not an envelope"
+    assert not is_protected("dpapi:AAAA"), "too short to be a DATA_BLOB"
+    assert not is_protected("dpapi:not base64!!")
+    assert not is_protected("dpapi:")
+    assert not is_protected("DPAPI:AAAA"), "the prefix is case-sensitive"
     assert not is_protected(None)
+    assert not is_protected(12345)
+
+
+def test_prefix_password_is_encrypted_not_skipped():
+    """End to end for the fail-open above: the value must not reach the disk."""
+    import json
+
+    cfg = {"password": "dpapi:hunter2"}
+    encrypt_config(cfg, [("password",)])
+    on_disk = json.dumps(cfg)
+    assert "hunter2" not in on_disk, f"plaintext reached the config: {on_disk!r}"
+    assert is_protected(cfg["password"])
 
 
 def test_unprotect_rejects_bad_base64():

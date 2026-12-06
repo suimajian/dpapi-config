@@ -114,8 +114,14 @@ Deliberately not in this package, so you know what you are getting:
 
 ## Status
 
-0.1.3 — on PyPI (`pip install dpapi-config`); 0.1.0 is yanked because its project page
-still carried the pre-release README. 0.1.3 reads a config saved with a UTF-8 BOM or
+0.1.4 — on PyPI (`pip install dpapi-config`); 0.1.0 is yanked because its project page
+still carried the pre-release README. 0.1.4 closes a fail-open in the one place it
+matters: a password that literally starts with `dpapi:` — `dpapi:hunter2`, or a
+token copied out of a doc where the prefix is part of the example — matched the
+"already encrypted" test, so `save()` skipped it and wrote the plaintext to disk.
+The test is now "starts with `dpapi:` *and* is a well-formed, non-empty envelope
+this machine can open", so a lookalike is encrypted like any other string. 0.1.3
+reads a config saved with a UTF-8 BOM or
 as UTF-16 ("Unicode" in Notepad), which used to fail with `JSONDecodeError` or
 `UnicodeDecodeError` on a file that is not actually corrupt, and `load(migrate=True)`
 now warns instead of raising when a listed field is not a string — a read must not
@@ -129,6 +135,9 @@ them to the GitHub release.
 ```bash
 python -m pytest -q
 ```
+
+Twenty-three cases, including a password that starts with `dpapi:` and must come
+back out of `load()` unchanged *and* be ciphertext on disk.
 
 The DPAPI cases are skipped on non-Windows, so the same suite runs in CI on both
 Ubuntu and Windows:

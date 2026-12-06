@@ -28,9 +28,10 @@ Example::
 
 from __future__ import annotations
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"
 
 import base64
+import binascii
 import ctypes
 import json
 import os
@@ -99,9 +100,37 @@ def available() -> bool:
     return _crypt32 is not None
 
 
-def is_protected(value: Any) -> bool:
-    """True when *value* looks like a ``dpapi:`` envelope."""
+def _looks_like_envelope(value: Any) -> bool:
+    """True when *value* claims to be a ``dpapi:`` envelope, well formed or not."""
     return isinstance(value, str) and value.startswith(PREFIX)
+
+
+def is_protected(value: Any) -> bool:
+    """True when *value* is a ``dpapi:`` envelope this module can actually open.
+
+    "Starts with ``dpapi:``" is not enough to answer the question the callers are
+    really asking — *is this value already safe to write to disk?* A password that
+    literally starts with ``dpapi:`` (``"dpapi:hunter2"``, or a token copied out of
+    a doc where the prefix is part of the example) matched the prefix, was skipped
+    by :func:`encrypt_config`, and was written in the clear while ``save()``
+    reported success. Checking that the body actually base64-decodes to a DPAPI
+    blob keeps the cheap path cheap and stops the fail-open.
+
+    A malformed envelope answers ``False``, so it gets re-encrypted instead of
+    being trusted. Values that are not strings are never envelopes.
+    """
+    if not _looks_like_envelope(value):
+        return False
+    body = value[len(PREFIX):].strip()
+    if not body:
+        return False
+    try:
+        raw = base64.b64decode(body, validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    # CryptProtectData writes a DATA_BLOB: a DWORD length followed by that many
+    # bytes. Anything shorter than the length field cannot be one of ours.
+    return len(raw) > 4
 
 
 def _blob(data: bytes):
@@ -137,8 +166,14 @@ def protect(text: str) -> str:
 
 
 def unprotect(value: str) -> str:
-    """Decrypt a ``dpapi:`` envelope. Plain values are returned unchanged."""
-    if not is_protected(value):
+    """Decrypt a ``dpapi:`` envelope. Plain values are returned unchanged.
+
+    Anything that *claims* to be an envelope is decrypted or raises. Falling
+    through to "return it unchanged" for a malformed one would hand the caller a
+    ``dpapi:...`` string that looks like a secret and is not, so the check here is
+    the loose prefix test, not :func:`is_protected`.
+    """
+    if not _looks_like_envelope(value):
         return value
     if not available():
         raise CredentialError("This is a Windows DPAPI envelope; the current platform cannot open it.")
