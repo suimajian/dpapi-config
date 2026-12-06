@@ -1,0 +1,72 @@
+# 标签守卫：免费私有仓库用不了 ruleset（需要 GitHub Pro 或 public），
+# 所以这里做「检测」而不是「阻止」——tag 有问题时让 CI 红给你看。
+name: tag-guard
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要检查的 tag（留空则用最新 tag）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 检查 tag 是 annotated 且指向 main
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          # push 事件用触发它的 tag；手动触发时用输入值，没填就取最新 tag。
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="${INPUT_TAG:-}"
+            if [ -z "$tag" ]; then
+              tag="$(git ls-remote --tags --refs origin 'v*' | awk -F/ '{print $3}' | sort -V | tail -n1)"
+            fi
+          fi
+          echo "tag = $tag"
+
+          # 浅克隆与 workflow_dispatch 都不会在本地留下 tag 引用，显式取一次。
+          if ! git fetch -q --force origin "refs/tags/$tag:refs/tags/$tag"; then
+            echo "::error::仓库里没有 tag $tag"
+            exit 1
+          fi
+
+          # 不能用本地 refs/tags/$tag 的对象类型判断：actions/checkout 在 tag 事件下
+          # 会把该 ref 建成指向 commit 的轻量引用，annotated tag 也会被判成 lightweight。
+          # 以 API 返回的 ref 对象类型为准。
+          kind="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.type)"
+          echo "object type = $kind"
+          if [ "$kind" != "tag" ]; then
+            echo "::error::标签 $tag 是轻量标签（lightweight）。请用 git tag -a 建 annotated tag，"
+            echo "::error::否则 tag 上没有署名与时间，出问题时分不清是谁、什么时候打的。"
+            exit 1
+          fi
+
+          sha="$(git rev-parse "refs/tags/$tag^{commit}")"
+          echo "commit = $sha"
+          if ! git merge-base --is-ancestor "$sha" origin/main; then
+            echo "::error::标签 $tag 指向的提交 $sha 不在 main 上——从别的分支打的包会缺少 main 上的修复。"
+            exit 1
+          fi
+
+          echo "OK: annotated tag $tag -> $sha (on main)"
+
+      - name: 打印 tag 说明
+        run: git tag -n99 -l "${GITHUB_REF_NAME:-$(git describe --tags --abbrev=0)}"
