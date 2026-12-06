@@ -260,3 +260,34 @@ def test_readme_status_names_the_current_version():
     assert mod.__version__ in status.group(1), (
         f"README Status does not mention {mod.__version__}: {status.group(1)[:80]!r}"
     )
+
+
+# --- regressions found while reviewing 0.1.4 ---------------------------------
+
+
+def test_flat_paths_string_is_an_error_not_a_silent_skip(tmp_path):
+    """The classic mistake must fail loudly: it used to write plaintext."""
+    cfg = {"password": "hunter2"}
+    with pytest.raises(CredentialError):
+        encrypt_config(cfg, ("password",))
+    assert cfg["password"] == "hunter2", "nothing may be encrypted halfway"
+
+
+def test_non_string_path_key_is_an_error(tmp_path):
+    with pytest.raises(CredentialError):
+        encrypt_config({"ai": {"keys": ["a"]}}, (("ai", "keys", 0),))
+
+
+def test_save_with_flat_paths_does_not_write_plaintext(tmp_path):
+    p = tmp_path / "config.json"
+    with pytest.raises(CredentialError):
+        save(str(p), {"password": "hunter2"}, ("password",))
+    assert not p.exists(), "a rejected save must not leave a plaintext file"
+
+
+def test_nested_roundtrip_with_tuples_still_works(tmp_path):
+    p = tmp_path / "config.json"
+    paths = (("ai", "api_key"),)
+    save(str(p), {"ai": {"api_key": "sk-1"}}, paths)
+    assert load(str(p), paths)["ai"]["api_key"] == "sk-1"
+    assert "sk-1" not in p.read_text(encoding="utf-8")

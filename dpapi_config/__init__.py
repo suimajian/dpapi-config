@@ -28,7 +28,7 @@ Example::
 
 from __future__ import annotations
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 import base64
 import binascii
@@ -199,6 +199,42 @@ def unprotect(value: str) -> str:
     return raw.decode("utf-8")
 
 
+def _normalise_paths(paths: Iterable[Path_]) -> tuple:
+    """Validate the ``paths`` argument and return it as a tuple of tuples.
+
+    The documented shape is a sequence of sequences — ``(("password",),
+    ("ai", "api_key"))``. Passing the flat ``("password",)`` is the mistake
+    everybody makes once, and it used to fail *open*: each element is a
+    ``str``, so ``path[:-1]`` walked the string character by character, every
+    lookup missed, no field was encrypted, and :func:`save` reported success
+    while writing the password in the clear.
+
+    A bare string is therefore an error, not a one-key path. So is a path whose
+    elements are not strings (``(("ai", 0),)``), which would silently miss the
+    same way.
+    """
+    out = []
+    for path in paths:
+        if isinstance(path, str):
+            raise CredentialError(
+                f"paths must be sequences of keys, but {path!r} is a bare string; "
+                f"write (({path!r},),) for a top-level field"
+            )
+        try:
+            keys = tuple(path)
+        except TypeError:
+            raise CredentialError(
+                f"each path must be a sequence of keys, got {type(path).__name__}"
+            ) from None
+        for key in keys:
+            if not isinstance(key, str):
+                raise CredentialError(
+                    f"path keys must be strings, got {type(key).__name__} in {keys!r}"
+                )
+        out.append(keys)
+    return tuple(out)
+
+
 def _walk(cfg: dict, paths: Iterable[Path_]):
     """Yield ``(parent dict, key, value)`` for every existing path in *paths*."""
     for path in paths:
@@ -216,7 +252,7 @@ def _walk(cfg: dict, paths: Iterable[Path_]):
 
 def decrypt_config(cfg: dict, paths: Iterable[Path_]) -> dict:
     """Decrypt in place and return the same dict."""
-    for parent, key, value in _walk(cfg, paths):
+    for parent, key, value in _walk(cfg, _normalise_paths(paths)):
         if is_protected(value):
             parent[key] = unprotect(value)
     return cfg
@@ -232,7 +268,7 @@ def encrypt_config(cfg: dict, paths: Iterable[Path_], placeholders: Iterable[str
     in the clear, which is the one thing this module promises not to do.
     """
     skip = set(placeholders)
-    for parent, key, value in _walk(cfg, paths):
+    for parent, key, value in _walk(cfg, _normalise_paths(paths)):
         if value is None:
             continue
         if not isinstance(value, str):
@@ -273,7 +309,7 @@ def _needs_migration(cfg: dict, paths: Iterable[Path_], placeholders: Iterable[s
     mistake as a warning instead of ignoring the field forever.
     """
     skip = set(placeholders)
-    for _, _, value in _walk(cfg, paths):
+    for _, _, value in _walk(cfg, _normalise_paths(paths)):
         if value is None:
             continue
         if not isinstance(value, str):
@@ -296,7 +332,7 @@ def load(path: str | os.PathLike[str], paths: Iterable[Path_],
 
     The migration is one-way: older builds cannot read ``dpapi:`` values.
     """
-    paths = tuple(paths)
+    paths = _normalise_paths(paths)
     cfg = _read_json(path)
     if not isinstance(cfg, dict):
         raise CredentialError(f"{path} does not contain a JSON object")
@@ -333,7 +369,7 @@ def save(path: str | os.PathLike[str], cfg: dict, paths: Iterable[Path_],
     raises instead of writing plaintext. The write itself is atomic
     (``mkstemp`` + :func:`os.replace`), so a crash cannot truncate the file.
     """
-    paths = tuple(paths)
+    paths = _normalise_paths(paths)
     if not available() and _needs_migration(cfg, paths, placeholders):
         raise CredentialError(
             "Windows DPAPI is not available, so the secrets in this config cannot be "

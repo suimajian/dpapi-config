@@ -65,6 +65,13 @@ still holds plaintext — the first read then rewrites it in place:
 cfg = load("config.json", PATHS, PLACEHOLDERS, migrate=True)
 ```
 
+`PATHS` is a sequence of key paths, so a top-level field is written as a
+one-element path: `(("password",), ("ai", "api_key"))`. Passing the flat
+`("password",)` — a single string where a path belongs — raises `CredentialError`
+instead of quietly encrypting nothing. That shape used to iterate the string
+character by character, match no field, and let `save()` report success while
+writing the password in the clear.
+
 The migration is one-way: older builds that do not know about `dpapi:` envelopes
 will read the file as if the secret were missing, so ship both changes together.
 If the file cannot be rewritten (read-only media, a directory the user cannot
@@ -114,14 +121,18 @@ Deliberately not in this package, so you know what you are getting:
 
 ## Status
 
-0.1.4 — on PyPI (`pip install dpapi-config`); 0.1.0 is yanked because its project page
-still carried the pre-release README. 0.1.4 closes a fail-open in the one place it
-matters: a password that literally starts with `dpapi:` — `dpapi:hunter2`, or a
-token copied out of a doc where the prefix is part of the example — matched the
-"already encrypted" test, so `save()` skipped it and wrote the plaintext to disk.
-The test is now "starts with `dpapi:` *and* is a well-formed, non-empty envelope
-this machine can open", so a lookalike is encrypted like any other string. 0.1.3
-reads a config saved with a UTF-8 BOM or
+0.1.5 — on PyPI (`pip install dpapi-config`); 0.1.0 is yanked because its project page
+still carried the pre-release README. 0.1.5 closes a second fail-open, this one in
+the `paths` argument itself: the flat `("password",)` — one string where a path
+belongs — iterated the string character by character, matched no field, and let
+`save()` report success while writing the secret in the clear. A bare string is
+now a `CredentialError`, and so is a path key that is not a string. 0.1.4 closes a
+fail-open in the one place it matters: a password that literally starts with
+`dpapi:` — `dpapi:hunter2`, or a token copied out of a doc where the prefix is
+part of the example — matched the "already encrypted" test, so `save()` skipped
+it and wrote the plaintext to disk. The test is now "starts with `dpapi:` *and* is
+a well-formed, non-empty envelope this machine can open", so a lookalike is
+encrypted like any other string. 0.1.3 reads a config saved with a UTF-8 BOM or
 as UTF-16 ("Unicode" in Notepad), which used to fail with `JSONDecodeError` or
 `UnicodeDecodeError` on a file that is not actually corrupt, and `load(migrate=True)`
 now warns instead of raising when a listed field is not a string — a read must not
@@ -136,7 +147,7 @@ them to the GitHub release.
 python -m pytest -q
 ```
 
-Twenty-three cases, including a password that starts with `dpapi:` and must come
+Twenty-seven cases, including a password that starts with `dpapi:` and must come
 back out of `load()` unchanged *and* be ciphertext on disk.
 
 The DPAPI cases are skipped on non-Windows, so the same suite runs in CI on both
