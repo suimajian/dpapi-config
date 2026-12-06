@@ -58,8 +58,16 @@ def test_is_protected_requires_a_real_envelope():
     assert not is_protected(12345)
 
 
+@win_only
 def test_prefix_password_is_encrypted_not_skipped():
-    """End to end for the fail-open above: the value must not reach the disk."""
+    """End to end for the fail-open above: the value must not reach the disk.
+
+    Windows-only because it has to actually encrypt: off Windows ``protect``
+    raises ``CredentialError`` by design, which is the correct answer but not the
+    one this test is asking about. The decision logic itself — "a prefix is a
+    claim, not proof" — is covered on every platform by
+    ``test_is_protected_requires_a_real_envelope``.
+    """
     import json
 
     cfg = {"password": "dpapi:hunter2"}
