@@ -94,16 +94,16 @@ def test_config_encrypt_decrypt_roundtrip():
     assert cfg == {"password": "pw", "ai": {"api_key": "sk-live"}, "other": "keep"}
 
 
-@win_only
 def test_placeholders_are_not_encrypted():
+    # No DPAPI call happens for placeholder values, so this runs everywhere.
     cfg = {"password": "", "ai": {"api_key": "sk-"}}
     encrypt_config(cfg, PATHS, PLACEHOLDERS)
     assert cfg["password"] == ""
     assert cfg["ai"]["api_key"] == "sk-"
 
 
-@win_only
 def test_missing_paths_are_skipped():
+    # No field matches, so no DPAPI call happens; runs everywhere.
     cfg = {"ai": {"nope": "x"}}
     encrypt_config(cfg, (("ai", "api_key"), ("missing", "deep", "key")))
     assert cfg == {"ai": {"nope": "x"}}
@@ -285,9 +285,111 @@ def test_save_with_flat_paths_does_not_write_plaintext(tmp_path):
     assert not p.exists(), "a rejected save must not leave a plaintext file"
 
 
+@win_only
 def test_nested_roundtrip_with_tuples_still_works(tmp_path):
     p = tmp_path / "config.json"
     paths = (("ai", "api_key"),)
     save(str(p), {"ai": {"api_key": "sk-1"}}, paths)
     assert load(str(p), paths)["ai"]["api_key"] == "sk-1"
     assert "sk-1" not in p.read_text(encoding="utf-8")
+
+
+# --- regressions found while reviewing 0.1.5 (fixed in 0.1.6) ----------------
+
+
+def test_empty_path_is_an_error_not_a_silent_skip(tmp_path):
+    """``((),)`` used to be skipped, writing the secret in the clear."""
+    cfg = {"password": "hunter2"}
+    with pytest.raises(CredentialError):
+        encrypt_config(cfg, ((),))
+    assert cfg["password"] == "hunter2"
+    p = tmp_path / "config.json"
+    with pytest.raises(CredentialError):
+        save(str(p), cfg, ((),))
+    assert not p.exists()
+
+
+def test_is_protected_requires_dpapi_blob_structure():
+    """Valid base64 is not proof: the payload must carry the DPAPI header."""
+    import base64
+
+    lookalike = "dpapi:" + base64.b64encode(b"hunter2hunter2hunter2").decode()
+    assert not is_protected(lookalike)
+    header = bytes.fromhex("01000000d08c9ddf0115d1118c7a00c04fc297eb")
+    real_shape = "dpapi:" + base64.b64encode(header + b"\x00" * 32).decode()
+    assert is_protected(real_shape), "legacy dpapi: envelopes stay readable"
+    assert is_protected("dpapi:v1:" + real_shape[len("dpapi:"):])
+    assert is_protected("  " + real_shape + "  "), "hand-edited whitespace"
+    assert not is_protected("dpapi:v1:not base64!!")
+
+
+def test_decrypt_config_and_unprotect_agree_on_corrupt_envelope():
+    for bad in ("dpapi:not base64!!", "dpapi:AAAA", "dpapi:v1:AAAA"):
+        with pytest.raises(CredentialError):
+            unprotect(bad)
+        cfg = {"password": bad}
+        with pytest.raises(CredentialError):
+            decrypt_config(cfg, PATHS)
+        assert cfg["password"] == bad, "failed decrypt leaves cfg untouched"
+
+
+def test_load_migrate_warns_when_dpapi_unavailable(tmp_path):
+    if available():
+        pytest.skip("DPAPI available; migration would succeed, not warn")
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"password": "legacy"}), encoding="utf-8")
+    with pytest.warns(RuntimeWarning, match="still on disk"):
+        assert load(path, PATHS, migrate=True)["password"] == "legacy"
+
+
+def test_placeholders_generator_and_bare_string():
+    cfg = {"password": "", "ai": {"api_key": "sk-"}}
+    encrypt_config(cfg, PATHS, (x for x in PLACEHOLDERS))
+    assert cfg == {"password": "", "ai": {"api_key": "sk-"}}
+    with pytest.raises(CredentialError):
+        encrypt_config(cfg, PATHS, "sk-")
+    with pytest.raises(CredentialError):
+        encrypt_config(cfg, PATHS, None)
+    with pytest.raises(CredentialError):
+        encrypt_config(cfg, PATHS, [123])
+
+
+def test_save_rejects_non_dict_and_nan(tmp_path):
+    p = tmp_path / "config.json"
+    with pytest.raises(CredentialError):
+        save(str(p), ["not", "a", "dict"], PATHS)
+    with pytest.raises(CredentialError):
+        save(str(p), {"password": None, "x": float("nan")}, PATHS)
+    assert not p.exists()
+    p.write_text('{"x": NaN}', encoding="utf-8")
+    with pytest.raises(CredentialError):
+        load(str(p), PATHS)
+
+
+def test_encrypt_failure_leaves_cfg_untouched():
+    cfg = {"password": "pw", "ai": {"api_key": 12345}}
+    with pytest.raises(CredentialError):
+        encrypt_config(cfg, PATHS)
+    assert cfg == {"password": "pw", "ai": {"api_key": 12345}}
+
+
+def test_protect_unprotect_reject_non_strings():
+    for bad in (None, b"bytes", 12345):
+        with pytest.raises(CredentialError):
+            protect(bad)
+        with pytest.raises(CredentialError):
+            unprotect(bad)
+
+
+def test_save_preserves_posix_mode_and_follows_symlink(tmp_path):
+    if os.name == "nt":
+        pytest.skip("POSIX mode bits; Windows ACL copy is best-effort")
+    target = tmp_path / "real.json"
+    target.write_text(json.dumps({"password": None}), encoding="utf-8")
+    os.chmod(target, 0o640)
+    link = tmp_path / "config.json"
+    link.symlink_to(target)
+    save(str(link), {"password": None, "theme": "dark"}, PATHS)
+    assert link.is_symlink(), "the link itself must be kept"
+    assert json.loads(target.read_text(encoding="utf-8"))["theme"] == "dark"
+    assert (target.stat().st_mode & 0o777) == 0o640
